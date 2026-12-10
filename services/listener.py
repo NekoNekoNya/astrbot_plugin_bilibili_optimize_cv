@@ -70,6 +70,7 @@ class DynamicListener:
         self.interval_secs = max(1, int(cfg.get("interval_secs", 300)))
         self.task_gap_secs = self._parse_float(cfg.get("task_gap_secs"), 20, minimum=0)
         self.rai = cfg.get("rai", True)
+        self.include_article_images = cfg.get("include_article_images", False)
         self.node = cfg.get("node", False)
         self.dynamic_limit = cfg.get("dynamic_limit", 5)
         self.render_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
@@ -657,6 +658,14 @@ class DynamicListener:
                     f"dyn_id={dyn_id} error={e}"
                 )
             return
+
+        if self.include_article_images and payload.type == "DYNAMIC_TYPE_ARTICLE" and dyn_id:
+            try:
+                images = await self.bili_client.get_article_images(dyn_id)
+                if images:
+                    payload.image_urls = images
+            except Exception as e:
+                logger.warning(f"获取专栏 {dyn_id} 正文图片失败，使用动态摘要推送: {e}")
 
         send_node_flag = self.node
         if not self.rai:

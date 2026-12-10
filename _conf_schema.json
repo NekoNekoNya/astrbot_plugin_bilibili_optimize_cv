@@ -42,6 +42,12 @@
         "hint": "是否以图片形式渲染动态与直播推送",
         "default": true
     },
+    "include_article_images": {
+        "description": "推送专栏正文图片",
+        "type": "bool",
+        "hint": "订阅的 UP 主发布专栏时，获取正文配图并随动态推送。",
+        "default": false
+    },
     "renderer_template": {
         "description": "renderer_template",
         "type": "string",

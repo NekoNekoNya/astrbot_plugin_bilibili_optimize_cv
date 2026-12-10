@@ -1,4 +1,4 @@
-# astrbot_plugin_bilibili
+# Bilibili（兼容专栏）
 
 这是一个为 [AstrBot](https://github.com/AstrBotDevs/AstrBot) 设计的多功能 Bilibili 插件。
 
@@ -19,11 +19,10 @@
 ![image](https://github.com/user-attachments/assets/972b2b99-b801-45cf-a882-6d841c9e8137)
 ## 🚀 安装
 
-- 在插件市场下载
-- 通过以下指令进行安装：
+通过以下指令安装兼容专栏的版本：
 
 ```shell
-plugin i https://github.com/Soulter/astrbot_plugin_bilibili
+plugin i https://github.com/NekoNekoNya/astrbot_plugin_bilibili_optimize_cv
 ```
 
 ## ⚙️ 配置

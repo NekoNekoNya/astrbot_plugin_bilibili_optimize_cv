@@ -2,7 +2,7 @@ from typing import Any, Dict, Optional, Tuple
 
 import aiohttp
 from astrbot.api import logger
-from bilibili_api import Credential, hot, request_settings, search, user, video
+from bilibili_api import Credential, hot, opus, request_settings, search, user, video
 from bilibili_api.utils.network import Api
 
 
@@ -29,6 +29,20 @@ class BiliClient:
             self.credential = self._build_credential({"sessdata": sessdata})
         else:
             logger.warning("未提供 SESSDATA 或 凭据，部分需要登录的API可能无法使用。")
+
+    async def get_article_images(self, dyn_id: str) -> list[str]:
+        detail = await opus.Opus(int(dyn_id), credential=self.credential).get_info()
+        urls = []
+        item = detail.get("item", detail)
+        for module in item["modules"]:
+            content = module.get("module_content") or {}
+            for paragraph in content.get("paragraphs") or []:
+                pictures = paragraph.get("pic") or {}
+                for picture in pictures.get("pics") or []:
+                    url = picture.get("url")
+                    if url:
+                        urls.append("https:" + url if url.startswith("//") else url)
+        return list(dict.fromkeys(urls))
 
     def _apply_proxy(self) -> None:
         """

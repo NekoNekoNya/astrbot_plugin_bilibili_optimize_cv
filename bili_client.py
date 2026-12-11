@@ -30,19 +30,32 @@ class BiliClient:
         else:
             logger.warning("未提供 SESSDATA 或 凭据，部分需要登录的API可能无法使用。")
 
-    async def get_article_images(self, dyn_id: str) -> list[str]:
+    async def get_article_content(self, dyn_id: str) -> list[tuple[str, str]]:
         detail = await opus.Opus(int(dyn_id), credential=self.credential).get_info()
-        urls = []
+        blocks = []
         item = detail.get("item", detail)
         for module in item["modules"]:
             content = module.get("module_content") or {}
             for paragraph in content.get("paragraphs") or []:
+                text_groups = [paragraph.get("text") or {}]
+                text_groups.extend((paragraph.get("list") or {}).get("items") or [])
+                for group in text_groups:
+                    parts = []
+                    for node in group.get("nodes") or []:
+                        rich = node.get("rich") or {}
+                        value = (node.get("word") or {}).get("words") or rich.get("text") or ""
+                        link = rich.get("jump_url") or ""
+                        if rich.get("type") == "RICH_TEXT_NODE_TYPE_WEB" and link and link not in value:
+                            value = f"{value} {link}".strip()
+                        parts.append(value)
+                    if parts:
+                        blocks.append(("text", "".join(parts)))
                 pictures = paragraph.get("pic") or {}
                 for picture in pictures.get("pics") or []:
                     url = picture.get("url")
-                    if url:
-                        urls.append("https:" + url if url.startswith("//") else url)
-        return list(dict.fromkeys(urls))
+                    if url and url.startswith(("//", "https://", "http://")):
+                        blocks.append(("image", "https:" + url if url.startswith("//") else url))
+        return blocks
 
     def _apply_proxy(self) -> None:
         """

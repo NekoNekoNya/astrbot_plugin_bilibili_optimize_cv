@@ -3,6 +3,8 @@ import re
 import time
 import traceback
 from collections import OrderedDict, defaultdict
+from dataclasses import replace
+from html import escape
 from typing import Any, Dict, List, Optional, Tuple
 
 from astrbot.api import logger
@@ -364,7 +366,7 @@ class DynamicListener:
         return chain
 
     def _format_payload_template(
-        self, template: str, payload: Any, *, with_action: bool = True
+        self, template: str, payload: Any, *, with_action: bool = True, body: Optional[str] = None
     ) -> Optional[str]:
         """用 payload 字段格式化模板，返回去除空行后的文本。格式化失败返回 None。"""
         name = payload.name.strip() if isinstance(payload.name, str) else ""
@@ -373,7 +375,7 @@ class DynamicListener:
             "name": name or "未知作者",
             "uid": str(getattr(payload, "uid", "") or ""),
             "title": str(payload.title or ""),
-            "text": self._build_plain_body(payload),
+            "text": self._build_plain_body(payload) if body is None else body,
             "url": str(payload.url or ""),
         }
         if with_action:
@@ -387,6 +389,91 @@ class DynamicListener:
 
         lines = [line for line in formatted.split("\n") if line.strip()]
         return "\n".join(lines)
+
+    def _article_message_blocks(self, payload, blocks):
+        # 在模板的正文字段原位插入图文消息段。
+        marker = "\x00article-body\x00"
+        template = self.plain_push_template or "{name}{action}:\n{title}\n{text}\n{url}"
+        layout = self._format_payload_template(template, payload, body=marker)
+        if layout is None:
+            layout = f"{self._build_plain_header(payload, False)}\n{payload.title}\n{marker}\n{payload.url}"
+        if marker not in layout:
+            layout += "\n" + marker
+        chain = []
+        for index, section in enumerate(layout.split(marker)):
+            if index:
+                for pos, (kind, value) in enumerate(blocks):
+                    if kind == "image":
+                        chain.append(("image", value))
+                    else:
+                        chain.append(("text", ("\n" if pos else "") + value))
+            if section:
+                chain.append(("text", section))
+        return chain
+
+    @staticmethod
+    def _article_chain(blocks):
+        return [Image.fromURL(value) if kind == "image" else Plain(value)
+                for kind, value in blocks]
+
+    def _compose_article_push(self, payload, blocks):
+        return self._article_chain(self._article_message_blocks(payload, blocks))
+
+    @staticmethod
+    def _article_html(blocks, separator=""):
+        parts = []
+        for kind, value in blocks:
+            if kind == "image":
+                parts.append(
+                    f'<img src="{escape(value)}" '
+                    'style="display:block;max-width:100%;height:auto;max-height:none;margin:0">'
+                )
+            else:
+                parts.append(escape(value).replace("\n", "<br>"))
+        return separator.join(parts)
+
+    @staticmethod
+    def _qq_article_pages(blocks):
+        # 工程阈值，页码和首条提醒另外留有余量。
+        byte_limit, image_limit = 3000, 9
+        pages = [[]]
+        used = images = 0
+        for kind, value in blocks:
+            if kind == "image":
+                if images == image_limit:
+                    pages.append([])
+                    used = images = 0
+                pages[-1].append((kind, value))
+                images += 1
+                continue
+            # 尽可能让段落完整，超长单段才按 Unicode 字符切分。
+            if used and used + len(value.encode("utf-8")) > byte_limit:
+                pages.append([])
+                used = images = 0
+            start = 0
+            for index, char in enumerate(value):
+                size = len(char.encode("utf-8"))
+                if used + size > byte_limit:
+                    pages[-1].append((kind, value[start:index]))
+                    pages.append([])
+                    used = images = 0
+                    start = index
+                used += size
+            if value[start:]:
+                pages[-1].append((kind, value[start:]))
+        return pages
+
+    async def _send_article_pages(self, sub_user, pages, payload, dyn_id, sub_data, permit_atall):
+        for number, page in enumerate(pages, 1):
+            chain = [Plain(f"第 {number}/{len(pages)} 页\n"), *page]
+            if number == 1:
+                chain = self._add_at_components(chain, sub_data, permit_atall=permit_atall)
+            result = await self.dispatcher.publish(SubscriptionNotification(
+                sub_user=sub_user, chain_parts=chain, send_node=self.node, dyn_id=dyn_id
+            ))
+            if not result.sent:
+                return
+        await self._send_ai_summary(sub_user, payload, dyn_id)
 
     async def _send_dynamic(
         self,
@@ -618,7 +705,10 @@ class DynamicListener:
         """缓存渲染结果，避免同一动态在不同会话重复渲染。"""
         if not dyn_id:
             return
-        self.render_cache[dyn_id] = {"chain": chain_parts, "send_node": send_node}
+        self._cache_entry(dyn_id, {"chain": chain_parts, "send_node": send_node})
+
+    def _cache_entry(self, key, entry):
+        self.render_cache[key] = entry
         while len(self.render_cache) > self.render_cache_limit:
             self.render_cache.popitem(last=False)
 
@@ -637,7 +727,13 @@ class DynamicListener:
             sub_user, bool(sub_data and sub_data.at_all)
         )
 
-        cached = self.render_cache.get(dyn_id) if dyn_id else None
+        article = self.include_article_images and payload.type == "DYNAMIC_TYPE_ARTICLE" and dyn_id
+        qq_article = article and self._resolve_platform_name(sub_user) == "aiocqhttp"
+        cache_key = f"qq-article:{dyn_id}" if qq_article else dyn_id
+        cached = self.render_cache.get(cache_key) if cache_key else None
+        if cached and "pages" in cached:
+            await self._send_article_pages(sub_user, cached["pages"], cached["payload"], dyn_id, sub_data, permit_atall)
+            return
         if cached:
             logger.debug(f"动态推送命中缓存: dyn_id={dyn_id} sub_user={sub_user}")
             chain_to_send = self._add_at_components(
@@ -659,21 +755,42 @@ class DynamicListener:
                 )
             return
 
-        if self.include_article_images and payload.type == "DYNAMIC_TYPE_ARTICLE" and dyn_id:
+        article_blocks = None
+        if article:
             try:
-                images = await self.bili_client.get_article_images(dyn_id)
-                if images:
-                    payload.image_urls = images
+                article_blocks = await self.bili_client.get_article_content(dyn_id)
             except Exception as e:
-                logger.warning(f"获取专栏 {dyn_id} 正文图片失败，使用动态摘要推送: {e}")
+                logger.warning(f"获取专栏 {dyn_id} 正文失败: {e}")
+            if not article_blocks:
+                article_blocks = [("text", "专栏正文暂时无法读取，请打开原文查看。")]
+            payload = replace(
+                payload, text=self._article_html(article_blocks, "<br>"), summary="", image_urls=[]
+            )
+            if qq_article:
+                pages = self._qq_article_pages(self._article_message_blocks(payload, article_blocks))
+                if len(pages) > 1:
+                    chains = []
+                    for page in pages:
+                        chain = self._article_chain(page)
+                        if self.rai:
+                            card = replace(payload, title="", text=self._article_html(page))
+                            path = await self.renderer.render_dynamic(card)
+                            if path and is_height_valid(path, "aiocqhttp"):
+                                chain = [Image.fromFileSystem(path)]
+                        chains.append(chain)
+                    self._cache_entry(cache_key, {"pages": chains, "payload": payload})
+                    await self._send_article_pages(sub_user, chains, payload, dyn_id, sub_data, permit_atall)
+                    return
 
         send_node_flag = self.node
         if not self.rai:
-            if self.plain_push_template:
+            if article_blocks is not None:
+                ls = self._compose_article_push(payload, article_blocks)
+            elif self.plain_push_template:
                 ls = self._compose_template_push(payload)
             else:
                 ls = self._compose_plain_push(payload)
-            self._cache_render(dyn_id, ls, send_node_flag)
+            self._cache_render(cache_key, ls, send_node_flag)
             chain_to_send = self._add_at_components(
                 list(ls), sub_data, permit_atall=permit_atall
             )
@@ -695,7 +812,7 @@ class DynamicListener:
                     f"dyn_id={dyn_id} error={e}"
                 )
             finally:
-                self._cache_render(dyn_id, ls, send_node_flag)
+                self._cache_render(cache_key, ls, send_node_flag)
             return
 
         img_path = await self.renderer.render_dynamic(payload)
@@ -709,7 +826,7 @@ class DynamicListener:
                 filename = f"bilibili_dynamic_{timestamp}.jpg"
                 ls = [File(file=img_path, name=filename)]
             ls.append(Plain(f"\n{url}"))
-            self._cache_render(dyn_id, ls, send_node_flag)
+            self._cache_render(cache_key, ls, send_node_flag)
             chain_to_send = self._add_at_components(
                 list(ls), sub_data, permit_atall=permit_atall
             )
@@ -733,7 +850,9 @@ class DynamicListener:
         logger.warning(
             f"渲染图片失败，降级纯文本推送: sub_user={sub_user} dyn_id={dyn_id}"
         )
-        if self.plain_push_template:
+        if article_blocks is not None:
+            ls = self._compose_article_push(payload, article_blocks)
+        elif self.plain_push_template:
             ls = self._compose_template_push(payload, render_fail=True)
         else:
             ls = self._compose_plain_push(payload, render_fail=True)

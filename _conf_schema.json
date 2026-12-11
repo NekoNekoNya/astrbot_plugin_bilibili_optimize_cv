@@ -45,7 +45,7 @@
     "include_article_images": {
         "description": "推送专栏正文图片",
         "type": "bool",
-        "hint": "订阅的 UP 主发布专栏时，获取正文配图并随动态推送。",
+        "hint": "订阅的 UP 主发布专栏时，直接推送专栏正文，按原文顺序展示文字和图片。",
         "default": false
     },
     "renderer_template": {

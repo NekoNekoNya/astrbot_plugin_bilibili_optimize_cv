@@ -73,6 +73,9 @@ class DynamicListener:
         self.task_gap_secs = self._parse_float(cfg.get("task_gap_secs"), 20, minimum=0)
         self.rai = cfg.get("rai", True)
         self.include_article_images = cfg.get("include_article_images", False)
+        self.qq_article_pagination = cfg.get("qq_article_pagination", True)
+        self.qq_article_page_images = max(1, int(cfg.get("qq_article_page_images", 9)))
+        self.qq_article_page_bytes = max(4, int(cfg.get("qq_article_page_bytes", 5000)))
         self.node = cfg.get("node", False)
         self.dynamic_limit = cfg.get("dynamic_limit", 5)
         self.render_cache: OrderedDict[str, Dict[str, Any]] = OrderedDict()
@@ -432,10 +435,11 @@ class DynamicListener:
                 parts.append(escape(value).replace("\n", "<br>"))
         return separator.join(parts)
 
-    @staticmethod
-    def _qq_article_pages(blocks):
-        # 工程阈值，页码和首条提醒另外留有余量。
-        byte_limit, image_limit = 3000, 9
+    def _qq_article_pages(self, blocks):
+        if not self.qq_article_pagination:
+            return [blocks]
+        byte_limit = self.qq_article_page_bytes
+        image_limit = self.qq_article_page_images
         pages = [[]]
         used = images = 0
         for kind, value in blocks:

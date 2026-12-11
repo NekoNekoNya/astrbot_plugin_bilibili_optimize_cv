@@ -48,6 +48,24 @@
         "hint": "订阅的 UP 主发布专栏时，直接推送专栏正文，按原文顺序展示文字和图片。",
         "default": false
     },
+    "qq_article_pagination": {
+        "description": "QQ 专栏正文分页",
+        "type": "bool",
+        "hint": "开启「推送专栏正文图片」后，超过任一分页上限时，每页作为一条带页码的 QQ 消息发送。关闭时整篇发送。",
+        "default": true
+    },
+    "qq_article_page_images": {
+        "description": "专栏每页最多图片数",
+        "type": "int",
+        "hint": "QQ 专栏分页时生效，最小值为 1。",
+        "default": 9
+    },
+    "qq_article_page_bytes": {
+        "description": "专栏每页最多文字字节数",
+        "type": "int",
+        "hint": "按 UTF-8 字节计算，含模板文字，页码和群提醒另计。最小值为 4，以容纳一个完整的 Unicode 字符。",
+        "default": 5000
+    },
     "renderer_template": {
         "description": "renderer_template",
         "type": "string",
